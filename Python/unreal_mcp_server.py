@@ -55,8 +55,8 @@ class UnrealConnection:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
             
             # Set larger buffer sizes
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1048576)
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1048576)
             
             self.socket.connect((UNREAL_HOST, UNREAL_PORT))
             self.connected = True
@@ -78,46 +78,25 @@ class UnrealConnection:
         self.socket = None
         self.connected = False
 
-    def receive_full_response(self, sock, buffer_size=4096) -> bytes:
-        """Receive a complete response from Unreal, handling chunked data."""
-        chunks = []
-        sock.settimeout(5)  # 5 second timeout
+    def receive_full_response(self, sock, buffer_size=65536) -> bytes:
+        """Receive one newline-delimited JSON response line from Unreal."""
+        data = bytearray()
+        sock.settimeout(120)  # editor game thread may be busy; large graphs take time
         try:
             while True:
                 chunk = sock.recv(buffer_size)
                 if not chunk:
-                    if not chunks:
+                    if not data:
                         raise Exception("Connection closed before receiving data")
                     break
-                chunks.append(chunk)
-                
-                # Process the data received so far
-                data = b''.join(chunks)
-                decoded_data = data.decode('utf-8')
-                
-                # Try to parse as JSON to check if complete
-                try:
-                    json.loads(decoded_data)
-                    logger.info(f"Received complete response ({len(data)} bytes)")
-                    return data
-                except json.JSONDecodeError:
-                    # Not complete JSON yet, continue reading
-                    logger.debug(f"Received partial response, waiting for more data...")
-                    continue
-                except Exception as e:
-                    logger.warning(f"Error processing response chunk: {str(e)}")
-                    continue
+                data.extend(chunk)
+                newline_index = data.find(b'\n')
+                if newline_index >= 0:
+                    line = bytes(data[:newline_index])
+                    logger.info(f"Received complete response ({len(line)} bytes)")
+                    return line
         except socket.timeout:
             logger.warning("Socket timeout during receive")
-            if chunks:
-                # If we have some data already, try to use it
-                data = b''.join(chunks)
-                try:
-                    json.loads(data.decode('utf-8'))
-                    logger.info(f"Using partial response after timeout ({len(data)} bytes)")
-                    return data
-                except:
-                    pass
             raise Exception("Timeout receiving Unreal response")
         except Exception as e:
             logger.error(f"Error during receive: {str(e)}")
@@ -146,10 +125,10 @@ class UnrealConnection:
                 "params": params or {}  # Use Unity's params or {} pattern
             }
             
-            # Send without newline, exactly like Unity
+            # Send as one newline-delimited JSON line (matches the editor's framing)
             command_json = json.dumps(command_obj)
             logger.info(f"Sending command: {command_json}")
-            self.socket.sendall(command_json.encode('utf-8'))
+            self.socket.sendall(command_json.encode('utf-8') + b'\n')
             
             # Read response using improved handler
             response_data = self.receive_full_response(self.socket)
@@ -271,13 +250,15 @@ from tools.blueprint_tools import register_blueprint_tools
 from tools.node_tools import register_blueprint_node_tools
 from tools.project_tools import register_project_tools
 from tools.umg_tools import register_umg_tools
+from tools.blueprint_read_tools import register_blueprint_read_tools
 
 # Register tools
 register_editor_tools(mcp)
 register_blueprint_tools(mcp)
 register_blueprint_node_tools(mcp)
 register_project_tools(mcp)
-register_umg_tools(mcp)  
+register_umg_tools(mcp)
+register_blueprint_read_tools(mcp)  
 
 @mcp.prompt()
 def info():
