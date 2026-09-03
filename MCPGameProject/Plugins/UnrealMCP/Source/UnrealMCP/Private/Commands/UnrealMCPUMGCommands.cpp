@@ -6,6 +6,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Components/TextBlock.h"
 #include "WidgetBlueprint.h"
+// UWidgetBlueprintGeneratedClass is declared in WidgetBlueprint.h
 // We'll create widgets using regular Factory classes
 #include "Factories/Factory.h"
 // Remove problematic includes that don't exist in UE 5.5
@@ -18,6 +19,8 @@
 #include "JsonObjectConverter.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Components/Button.h"
+#include "Components/PanelWidget.h"
+#include "Components/ContentWidget.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_VariableGet.h"
@@ -25,6 +28,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "K2Node_Event.h"
+#include "ScopedTransaction.h"
+#include "Animation/WidgetAnimation.h"
+#include "MovieScene.h"
 
 FUnrealMCPUMGCommands::FUnrealMCPUMGCommands()
 {
@@ -55,6 +61,10 @@ TSharedPtr<FJsonObject> FUnrealMCPUMGCommands::HandleCommand(const FString& Comm
 	else if (CommandName == TEXT("set_text_block_binding"))
 	{
 		return HandleSetTextBlockBinding(Params);
+	}
+	else if (CommandName == TEXT("remove_widget_from_widget"))
+	{
+		return HandleRemoveWidgetFromWidget(Params);
 	}
 
 	return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Unknown UMG command: %s"), *CommandName));
@@ -88,13 +98,15 @@ TSharedPtr<FJsonObject> FUnrealMCPUMGCommands::HandleCreateUMGWidgetBlueprint(co
 	}
 
 	// Create Widget Blueprint using KismetEditorUtilities
+	// Widget blueprints must use UWidgetBlueprint/UWidgetBlueprintGeneratedClass,
+	// otherwise the asset is a plain UBlueprint without a WidgetTree.
 	UBlueprint* NewBlueprint = FKismetEditorUtilities::CreateBlueprint(
 		UUserWidget::StaticClass(),  // Parent class
 		Package,                     // Outer package
 		FName(*AssetName),           // Blueprint name
 		BPTYPE_Normal,               // Blueprint type
-		UBlueprint::StaticClass(),   // Blueprint class
-		UBlueprintGeneratedClass::StaticClass(), // Generated class
+		UWidgetBlueprint::StaticClass(),   // Blueprint class
+		UWidgetBlueprintGeneratedClass::StaticClass(), // Generated class
 		FName("CreateUMGWidget")     // Creation method name
 	);
 
@@ -542,3 +554,147 @@ TSharedPtr<FJsonObject> FUnrealMCPUMGCommands::HandleSetTextBlockBinding(const T
 	Response->SetStringField(TEXT("binding_name"), BindingName);
 	return Response;
 } 
+TSharedPtr<FJsonObject> FUnrealMCPUMGCommands::HandleRemoveWidgetFromWidget(const TSharedPtr<FJsonObject>& Params)
+{
+	// Get required parameters
+	FString BlueprintName;
+	if (!Params->TryGetStringField(TEXT("blueprint_name"), BlueprintName))
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Missing 'blueprint_name' parameter"));
+	}
+
+	FString WidgetName;
+	if (!Params->TryGetStringField(TEXT("widget_name"), WidgetName))
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Missing 'widget_name' parameter"));
+	}
+
+	// Find the Widget Blueprint (accepts plain asset name or full /Game/... path)
+	UWidgetBlueprint* WidgetBlueprint = Cast<UWidgetBlueprint>(FUnrealMCPCommonUtils::FindBlueprint(BlueprintName));
+	if (!WidgetBlueprint)
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Widget Blueprint not found: %s"), *BlueprintName));
+	}
+
+	// Refuse during PIE and close open editors for this asset
+	FString SafetyError;
+	if (!FUnrealMCPCommonUtils::PrepareStructuralEdit(WidgetBlueprint, SafetyError))
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(SafetyError);
+	}
+
+	UWidgetTree* WidgetTree = WidgetBlueprint->WidgetTree;
+	if (!WidgetTree)
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Widget Blueprint has no WidgetTree"));
+	}
+
+	UWidget* Widget = WidgetTree->FindWidget(FName(*WidgetName));
+	if (!Widget)
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Widget not found: %s"), *WidgetName));
+	}
+
+	// Refuse to remove the root widget (would clear the whole tree)
+	if (Widget == WidgetTree->RootWidget)
+	{
+		return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Refusing to remove root widget: %s"), *WidgetName));
+	}
+
+	// Warn about widget animations whose bindings will be left dangling
+	TArray<TSharedPtr<FJsonValue>> AnimationWarnings;
+	for (UWidgetAnimation* Animation : WidgetBlueprint->Animations)
+	{
+		if (!Animation)
+		{
+			continue;
+		}
+		if (UMovieScene* MovieScene = Animation->GetMovieScene())
+		{
+			for (const FMovieSceneBinding& Binding : MovieScene->GetBindings())
+			{
+				if (Binding.GetName() == WidgetName)
+				{
+					AnimationWarnings.Add(MakeShared<FJsonValueString>(Animation->GetName()));
+					break;
+				}
+			}
+		}
+	}
+
+	// Optional compile flag (default true)
+	bool bCompile = true;
+	Params->TryGetBoolField(TEXT("compile"), bCompile);
+
+	// Collect the whole subtree first: every named widget owns a member variable
+	// whose GUID the widget compiler validates, so the variables must go too
+	TArray<UWidget*> SubtreeWidgets;
+	{
+		TArray<UWidget*> Stack;
+		Stack.Add(Widget);
+		while (Stack.Num() > 0)
+		{
+			UWidget* Current = Stack.Pop();
+			SubtreeWidgets.Add(Current);
+			if (UPanelWidget* Panel = Cast<UPanelWidget>(Current))
+			{
+				for (int32 i = 0; i < Panel->GetChildrenCount(); ++i)
+				{
+					if (UWidget* Child = Panel->GetChildAt(i))
+					{
+						Stack.Add(Child);
+					}
+				}
+			}
+			else if (UContentWidget* Content = Cast<UContentWidget>(Current))
+			{
+				if (UWidget* Child = Content->GetContent())
+				{
+					Stack.Add(Child);
+				}
+			}
+		}
+	}
+
+	{
+		FScopedTransaction Transaction(NSLOCTEXT("UnrealMCP", "RemoveWidgetFromWidget", "MCP Remove Widget From Widget Blueprint"));
+		WidgetTree->Modify();
+
+		// RemoveWidget detaches the widget (and its subtree) from its parent slot
+		// and clears NamedSlot content bindings that reference it
+		if (!WidgetTree->RemoveWidget(Widget))
+		{
+			return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("WidgetTree failed to remove widget: %s"), *WidgetName));
+		}
+
+		// Remove member variables backing the removed widgets, otherwise the
+		// widget compiler ensure-fails on orphaned variable GUIDs
+		for (UWidget* Sub : SubtreeWidgets)
+		{
+			const FName SubName(Sub->GetFName());
+			if (FBlueprintEditorUtils::FindNewVariableIndex(WidgetBlueprint, SubName) != INDEX_NONE)
+			{
+				FBlueprintEditorUtils::RemoveMemberVariable(WidgetBlueprint, SubName);
+			}
+			// Move the orphaned widget out of the package namespace so recreating a
+			// widget with the same name does not collide with it
+			Sub->Rename(nullptr, GetTransientPackage());
+		}
+	}
+
+	WidgetBlueprint->MarkPackageDirty();
+
+	if (bCompile)
+	{
+		FKismetEditorUtilities::CompileBlueprint(WidgetBlueprint);
+	}
+
+	TSharedPtr<FJsonObject> Response = MakeShared<FJsonObject>();
+	Response->SetStringField(TEXT("widget_name"), WidgetName);
+	Response->SetBoolField(TEXT("compile_error"), WidgetBlueprint->Status == BS_Error);
+	if (AnimationWarnings.Num() > 0)
+	{
+		Response->SetArrayField(TEXT("dangling_animations"), AnimationWarnings);
+	}
+	return Response;
+}

@@ -188,27 +188,9 @@ def get_unreal_connection() -> Optional[UnrealConnection]:
     try:
         if _unreal_connection is None:
             _unreal_connection = UnrealConnection()
-            if not _unreal_connection.connect():
-                logger.warning("Could not connect to Unreal Engine")
-                _unreal_connection = None
-        else:
-            # Verify connection is still valid with a ping-like test
-            try:
-                # Simple test by sending an empty buffer to check if socket is still connected
-                _unreal_connection.socket.sendall(b'\x00')
-                logger.debug("Connection verified with ping test")
-            except Exception as e:
-                logger.warning(f"Existing connection failed: {e}")
-                _unreal_connection.disconnect()
-                _unreal_connection = None
-                # Try to reconnect
-                _unreal_connection = UnrealConnection()
-                if not _unreal_connection.connect():
-                    logger.warning("Could not reconnect to Unreal Engine")
-                    _unreal_connection = None
-                else:
-                    logger.info("Successfully reconnected to Unreal Engine")
-        
+        # send_command owns the complete socket lifecycle. Do not pre-connect
+        # here: the Unreal bridge serves one client at a time, so an idle
+        # lifespan connection would block every actual command behind it.
         return _unreal_connection
     except Exception as e:
         logger.error(f"Error getting Unreal connection: {e}")
@@ -221,10 +203,7 @@ async def server_lifespan(server: FastMCP) -> AsyncIterator[Dict[str, Any]]:
     logger.info("UnrealMCP server starting up")
     try:
         _unreal_connection = get_unreal_connection()
-        if _unreal_connection:
-            logger.info("Connected to Unreal Engine on startup")
-        else:
-            logger.warning("Could not connect to Unreal Engine on startup")
+        logger.info("Unreal connection initialized; sockets open per command")
     except Exception as e:
         logger.error(f"Error connecting to Unreal Engine on startup: {e}")
         _unreal_connection = None
@@ -251,6 +230,7 @@ from tools.node_tools import register_blueprint_node_tools
 from tools.project_tools import register_project_tools
 from tools.umg_tools import register_umg_tools
 from tools.blueprint_read_tools import register_blueprint_read_tools
+from tools.cesium_tools import register_cesium_tools
 
 # Register tools
 register_editor_tools(mcp)
@@ -259,6 +239,7 @@ register_blueprint_node_tools(mcp)
 register_project_tools(mcp)
 register_umg_tools(mcp)
 register_blueprint_read_tools(mcp)  
+register_cesium_tools(mcp)
 
 @mcp.prompt()
 def info():
@@ -281,9 +262,30 @@ def info():
       Set up dynamic property binding for text blocks
 
     ## Editor Tools
+    ### Verification Loop (test without human eyes)
+    - `get_editor_status()` - PID, PIE state, current level, screenshot pending
+    - `execute_console_command(command)` - Run console command (editor world or PIE world)
+    - `start_pie()` / `stop_pie()` - Start/stop Play-In-Editor session
+    - `simulate_input(key, action="press")` - Send a key to the PIE game viewport
+    - `take_screenshot(filepath, camera_actor, view_location, view_orientation, show_ui, timeout_seconds)` -
+      Screenshot from a given viewpoint (actor transform, explicit location/rotation, or current view);
+      waits for the file to be written. Use camera_actor to verify e.g. drone nose orientation.
+    - `call_function_on_actor(actor_name, function_name, params)` - Invoke a BP/C++ function on a live
+      actor (editor or PIE world); return value and out params are read back
+    - `editor_undo()` / `editor_redo()` - Undo/redo the last editor transaction
+    - `get_output_log(category="", level="all", tail_lines=200)` - Read back the editor output log
+      (in-memory ring buffer, newest first). Filter by category substring and severity
+      (error/warning/log/display/all). Use after compile/PIE/console commands for machine-readable verification.
+    
+    ### Asset Operations (Content Browser)
+    - `list_assets(path="/Game", class_name="", name_filter="", max_results=100)` - Query the Asset Registry
+    - `duplicate_asset(source_path, destination_path)` - Duplicate an asset; dirty in memory until save_all_dirty
+    - `rename_asset(source_path, destination_path)` - Rename/move an asset (updates redirectors)
+    - `delete_asset(asset_path)` - Force-delete an asset (no confirmation)
+    Paths accept both "/Game/Foo/Bar" and "/Game/Foo/Bar.Bar" forms.
+
     ### Viewport and Screenshots
     - `focus_viewport(target, location, distance, orientation)` - Focus viewport
-    - `take_screenshot(filename, show_ui, resolution)` - Capture screenshots
 
     ### Actor Management
     - `get_actors_in_level()` - List all actors in current level
@@ -292,13 +294,17 @@ def info():
     - `delete_actor(name)` - Remove actors
     - `set_actor_transform(name, location, rotation, scale)` - Modify actor transform
     - `get_actor_properties(name)` - Get actor properties
+    - `get_actor_components(actor_name, component_name)` - Component list with bounds/mesh info (pivot diagnostics)
+    - `set_actor_component_transform(actor_name, component_name, relative_location, relative_rotation, relative_scale)` -
+      Fix mesh pivot offsets at the component level
     
     ## Blueprint Management
     - `create_blueprint(name, parent_class)` - Create new Blueprint classes
     - `add_component_to_blueprint(blueprint_name, component_type, component_name)` - Add components
     - `set_static_mesh_properties(blueprint_name, component_name, static_mesh)` - Configure meshes
     - `set_physics_properties(blueprint_name, component_name)` - Configure physics
-    - `compile_blueprint(blueprint_name)` - Compile Blueprint changes
+    - `compile_blueprint(blueprint_name)` - Compile Blueprint changes; returns num_errors/num_warnings
+      and a structured messages[] array (severity + text) so agents can read compiler feedback
     - `set_blueprint_property(blueprint_name, property_name, property_value)` - Set properties
     - `set_pawn_properties(blueprint_name)` - Configure Pawn settings
     - `spawn_blueprint_actor(blueprint_name, actor_name)` - Spawn Blueprint actors
@@ -307,11 +313,22 @@ def info():
     - `add_blueprint_event_node(blueprint_name, event_type)` - Add event nodes
     - `add_blueprint_input_action_node(blueprint_name, action_name)` - Add input nodes
     - `add_blueprint_function_node(blueprint_name, target, function_name)` - Add function nodes
+    - `set_blueprint_node_position(blueprint_name, node_id, node_position)` - Move existing node
+    - `set_blueprint_pin_default_value(blueprint_name, node_id, pin_name, value, pin_direction="input", break_existing_links=False, compile=True)` - Set pin literal
+    - `disconnect_blueprint_nodes(blueprint_name, source_node_id, source_pin, target_node_id, target_pin, compile=True)` - Break one wire or all links on a pin
+    - `rename_blueprint_variable(blueprint_name, old_name, new_name, compile=True)` - Rename member variable
     - `connect_blueprint_nodes(blueprint_name, source_node_id, source_pin, target_node_id, target_pin)` - Connect nodes
     - `add_blueprint_variable(blueprint_name, variable_name, variable_type)` - Add variables
     - `add_blueprint_get_self_component_reference(blueprint_name, component_name)` - Add component refs
     - `add_blueprint_self_reference(blueprint_name)` - Add self references
     - `find_blueprint_nodes(blueprint_name, node_type, event_type)` - Find nodes
+    - `delete_blueprint_node(blueprint_name, node_id, compile=True)` - Delete a node by GUID from any graph
+    - `remove_blueprint_variable(blueprint_name, variable_name, compile=True)` - Remove a member variable and its get/set nodes
+    - `remove_component_from_blueprint(blueprint_name, component_name, compile=True)` - Remove a non-root, non-inherited component (children promoted)
+    - `remove_widget_from_widget(blueprint_name, widget_name, compile=True)` - Remove a widget subtree from a UMG widget tree
+    - `list_blueprint_components(blueprint_name)` - List component tree (name, class, is_root, parent)
+    - `set_render_target_size(asset_path, size_x, size_y)` - Resize a TextureRenderTarget2D
+    - `save_all_dirty()` - Save all dirty packages without prompting
     
     ## Project Tools
     - `create_input_mapping(action_name, key, input_type)` - Create input mappings

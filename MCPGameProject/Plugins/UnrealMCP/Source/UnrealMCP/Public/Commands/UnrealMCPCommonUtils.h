@@ -40,6 +40,11 @@ public:
     static UBlueprint* FindBlueprint(const FString& BlueprintName);
     static UBlueprint* FindBlueprintByName(const FString& BlueprintName);
     static UEdGraph* FindOrCreateEventGraph(UBlueprint* Blueprint);
+
+    // Prepare a blueprint for a structural edit (delete node/component/widget/variable).
+    // Refuses while PIE is active and closes any open asset editors for the blueprint,
+    // because open SCS/UMG/designer panels can reference objects about to be deleted.
+    static bool PrepareStructuralEdit(UBlueprint* Blueprint, FString& OutError);
     
     // Blueprint node utilities
     static UK2Node_Event* CreateEventNode(UEdGraph* Graph, const FString& EventName, const FVector2D& Position);
@@ -56,4 +61,8 @@ public:
     // Property utilities
     static bool SetObjectProperty(UObject* Object, const FString& PropertyName, 
                                  const TSharedPtr<FJsonValue>& Value, FString& OutErrorMessage);
+
+    // Compile a blueprint and return structured compiler messages
+    // (errors/warnings with text, severity, and source node when available).
+    static void CompileBlueprintWithResults(UBlueprint* Blueprint, TArray<TSharedPtr<FJsonValue>>& OutMessages, int32& OutNumErrors, int32& OutNumWarnings);
 }; 

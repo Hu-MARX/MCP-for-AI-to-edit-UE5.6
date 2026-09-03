@@ -62,3 +62,30 @@ def register_project_tools(mcp: FastMCP):
             return {"success": False, "message": error_msg}
     
     logger.info("Project tools registered successfully") 
+
+    @mcp.tool()
+    def create_level(ctx: Context, asset_path: str) -> Dict[str, Any]:
+        """Create, switch to, and save a blank level at a /Game/... asset path."""
+        from unreal_mcp_server import get_unreal_connection
+        unreal = get_unreal_connection()
+        if not unreal:
+            return {"success": False, "message": "Failed to connect to Unreal Engine"}
+        return unreal.send_command("create_level", {"asset_path": asset_path}) or {}
+
+    @mcp.tool()
+    def save_current_level(ctx: Context) -> Dict[str, Any]:
+        """Save the currently open Unreal level."""
+        from unreal_mcp_server import get_unreal_connection
+        unreal = get_unreal_connection()
+        if not unreal:
+            return {"success": False, "message": "Failed to connect to Unreal Engine"}
+        return unreal.send_command("save_current_level", {}) or {}
+
+    @mcp.tool()
+    def get_current_level(ctx: Context) -> Dict[str, Any]:
+        """Return the package path of the currently open Unreal level."""
+        from unreal_mcp_server import get_unreal_connection
+        unreal = get_unreal_connection()
+        if not unreal:
+            return {"success": False, "message": "Failed to connect to Unreal Engine"}
+        return unreal.send_command("get_current_level", {}) or {}

@@ -79,4 +79,14 @@ private:
      * @return JSON response with the binding details
      */
     TSharedPtr<FJsonObject> HandleSetTextBlockBinding(const TSharedPtr<FJsonObject>& Params);
+
+    /**
+     * Remove a widget (and its subtree) from a UMG Widget Blueprint
+     * @param Params - Must include:
+     *                "blueprint_name" - Name or full path of the Widget Blueprint
+     *                "widget_name" - Name of the widget to remove
+     *                "compile" - Whether to compile after removal (optional, default true)
+     * @return JSON response with removal details
+     */
+    TSharedPtr<FJsonObject> HandleRemoveWidgetFromWidget(const TSharedPtr<FJsonObject>& Params);
 }; 

@@ -54,6 +54,7 @@
 #include "Commands/UnrealMCPEditorCommands.h"
 #include "Commands/UnrealMCPBlueprintCommands.h"
 #include "Commands/UnrealMCPBlueprintNodeCommands.h"
+#include "Commands/UnrealMCPBlueprintReadCommands.h"
 #include "Commands/UnrealMCPProjectCommands.h"
 #include "Commands/UnrealMCPCommonUtils.h"
 #include "Commands/UnrealMCPUMGCommands.h"
@@ -67,6 +68,7 @@ UUnrealMCPBridge::UUnrealMCPBridge()
     EditorCommands = MakeShared<FUnrealMCPEditorCommands>();
     BlueprintCommands = MakeShared<FUnrealMCPBlueprintCommands>();
     BlueprintNodeCommands = MakeShared<FUnrealMCPBlueprintNodeCommands>();
+    BlueprintReadCommands = MakeShared<FUnrealMCPBlueprintReadCommands>();
     ProjectCommands = MakeShared<FUnrealMCPProjectCommands>();
     UMGCommands = MakeShared<FUnrealMCPUMGCommands>();
 }
@@ -76,6 +78,7 @@ UUnrealMCPBridge::~UUnrealMCPBridge()
     EditorCommands.Reset();
     BlueprintCommands.Reset();
     BlueprintNodeCommands.Reset();
+    BlueprintReadCommands.Reset();
     ProjectCommands.Reset();
     UMGCommands.Reset();
 }
@@ -234,7 +237,24 @@ FString UUnrealMCPBridge::ExecuteCommand(const FString& CommandType, const TShar
                      CommandType == TEXT("set_actor_property") ||
                      CommandType == TEXT("spawn_blueprint_actor") ||
                      CommandType == TEXT("focus_viewport") || 
-                     CommandType == TEXT("take_screenshot"))
+                     CommandType == TEXT("take_screenshot") ||
+                     CommandType == TEXT("save_all_dirty") ||
+                     CommandType == TEXT("set_render_target_size") ||
+                     CommandType == TEXT("get_editor_status") ||
+                     CommandType == TEXT("execute_console_command") ||
+                     CommandType == TEXT("start_pie") ||
+                     CommandType == TEXT("stop_pie") ||
+                     CommandType == TEXT("simulate_input") ||
+                     CommandType == TEXT("call_function_on_actor") ||
+                     CommandType == TEXT("get_actor_components") ||
+                     CommandType == TEXT("set_actor_component_transform") ||
+                     CommandType == TEXT("editor_undo") ||
+                     CommandType == TEXT("editor_redo") ||
+                     CommandType == TEXT("get_output_log") ||
+                     CommandType == TEXT("list_assets") ||
+                     CommandType == TEXT("delete_asset") ||
+                     CommandType == TEXT("duplicate_asset") ||
+                     CommandType == TEXT("rename_asset"))
             {
                 ResultJson = EditorCommands->HandleCommand(CommandType, Params);
             }
@@ -246,7 +266,9 @@ FString UUnrealMCPBridge::ExecuteCommand(const FString& CommandType, const TShar
                      CommandType == TEXT("compile_blueprint") || 
                      CommandType == TEXT("set_blueprint_property") || 
                      CommandType == TEXT("set_static_mesh_properties") ||
-                     CommandType == TEXT("set_pawn_properties"))
+                     CommandType == TEXT("set_pawn_properties") ||
+                     CommandType == TEXT("remove_component_from_blueprint") ||
+                     CommandType == TEXT("list_blueprint_components"))
             {
                 ResultJson = BlueprintCommands->HandleCommand(CommandType, Params);
             }
@@ -259,9 +281,24 @@ FString UUnrealMCPBridge::ExecuteCommand(const FString& CommandType, const TShar
                      CommandType == TEXT("add_blueprint_input_action_node") ||
                      CommandType == TEXT("add_blueprint_function_node") ||
                      CommandType == TEXT("add_blueprint_get_component_node") ||
-                     CommandType == TEXT("add_blueprint_variable"))
+                     CommandType == TEXT("add_blueprint_variable") ||
+                     CommandType == TEXT("delete_blueprint_node") ||
+                     CommandType == TEXT("remove_blueprint_variable") ||
+                     CommandType == TEXT("set_blueprint_node_position") ||
+                     CommandType == TEXT("set_blueprint_pin_default_value") ||
+                     CommandType == TEXT("disconnect_blueprint_nodes") ||
+                     CommandType == TEXT("rename_blueprint_variable"))
             {
                 ResultJson = BlueprintNodeCommands->HandleCommand(CommandType, Params);
+            }
+            // Blueprint Read Commands (read-only inspection)
+            else if (CommandType == TEXT("list_blueprint_graphs") ||
+                     CommandType == TEXT("get_blueprint_graph") ||
+                     CommandType == TEXT("get_blueprint_variables") ||
+                     CommandType == TEXT("get_blueprint_details") ||
+                     CommandType == TEXT("get_widget_tree"))
+            {
+                ResultJson = BlueprintReadCommands->HandleCommand(CommandType, Params);
             }
             // Project Commands
             else if (CommandType == TEXT("create_input_mapping"))
@@ -274,7 +311,8 @@ FString UUnrealMCPBridge::ExecuteCommand(const FString& CommandType, const TShar
                      CommandType == TEXT("add_button_to_widget") ||
                      CommandType == TEXT("bind_widget_event") ||
                      CommandType == TEXT("set_text_block_binding") ||
-                     CommandType == TEXT("add_widget_to_viewport"))
+                     CommandType == TEXT("add_widget_to_viewport") ||
+                     CommandType == TEXT("remove_widget_from_widget"))
             {
                 ResultJson = UMGCommands->HandleCommand(CommandType, Params);
             }

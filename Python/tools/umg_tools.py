@@ -330,4 +330,55 @@ def register_umg_tools(mcp: FastMCP):
             logger.error(error_msg)
             return {"success": False, "message": error_msg}
 
+    @mcp.tool()
+    def remove_widget_from_widget(
+        ctx: Context,
+        blueprint_name: str,
+        widget_name: str,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Remove a widget (and its subtree) from a UMG Widget Blueprint's widget tree.
+
+        The root widget cannot be removed. If the widget is referenced by a
+        NamedSlot binding, the binding is cleared. Widget animations targeting
+        the removed widget are reported as 'dangling_animations' but not deleted.
+
+        Args:
+            blueprint_name: Name or full path of the target Widget Blueprint
+            widget_name: Name of the widget to remove
+            compile: Whether to compile the Widget Blueprint after removal (default True)
+
+        Returns:
+            Response containing the removed widget name and compile status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            params = {
+                "blueprint_name": blueprint_name,
+                "widget_name": widget_name,
+                "compile": compile
+            }
+
+            unreal = get_unreal_connection()
+            if not unreal:
+                logger.error("Failed to connect to Unreal Engine")
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+
+            logger.info(f"Removing widget '{widget_name}' from widget blueprint '{blueprint_name}'")
+            response = unreal.send_command("remove_widget_from_widget", params)
+
+            if not response:
+                logger.error("No response from Unreal Engine")
+                return {"success": False, "message": "No response from Unreal Engine"}
+
+            logger.info(f"Widget remove response: {response}")
+            return response
+
+        except Exception as e:
+            error_msg = f"Error removing widget from widget blueprint: {e}"
+            logger.error(error_msg)
+            return {"success": False, "message": error_msg}
+
     logger.info("UMG tools registered successfully") 

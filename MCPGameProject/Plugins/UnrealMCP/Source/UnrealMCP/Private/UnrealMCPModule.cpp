@@ -1,5 +1,6 @@
 #include "UnrealMCPModule.h"
 #include "UnrealMCPBridge.h"
+#include "UnrealMCPLogCapture.h"
 #include "Modules/ModuleManager.h"
 #include "EditorSubsystem.h"
 #include "Editor.h"
@@ -9,10 +10,12 @@
 void FUnrealMCPModule::StartupModule()
 {
 	UE_LOG(LogTemp, Display, TEXT("Unreal MCP Module has started"));
+	FMCPLogCapture::Get().Install();
 }
 
 void FUnrealMCPModule::ShutdownModule()
 {
+	FMCPLogCapture::Get().Uninstall();
 	UE_LOG(LogTemp, Display, TEXT("Unreal MCP Module has shut down"));
 }
 

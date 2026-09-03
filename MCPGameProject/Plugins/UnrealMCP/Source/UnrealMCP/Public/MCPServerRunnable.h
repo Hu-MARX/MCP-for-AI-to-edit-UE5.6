@@ -23,12 +23,15 @@ public:
 	virtual void Exit() override;
 
 protected:
-	void HandleClientConnection(TSharedPtr<FSocket> ClientSocket);
-	void ProcessMessage(TSharedPtr<FSocket> Client, const FString& Message);
+	// Serve one connected client until disconnect or idle timeout (newline-delimited JSON framing)
+	void ServeClient(TSharedPtr<FSocket> ClientSocket);
+	// Parse and execute one complete JSON message, send back the response line
+	void ProcessOneMessage(TSharedPtr<FSocket> Client, const FString& Message);
+	// Send the full buffer, looping on partial sends
+	static bool SendAll(TSharedPtr<FSocket> Client, const uint8* Data, int32 Length);
 
 private:
 	UUnrealMCPBridge* Bridge;
 	TSharedPtr<FSocket> ListenerSocket;
-	TSharedPtr<FSocket> ClientSocket;
 	bool bRunning;
 }; 

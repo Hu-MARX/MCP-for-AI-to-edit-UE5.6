@@ -417,4 +417,90 @@ def register_blueprint_tools(mcp: FastMCP):
             logger.error(error_msg)
             return {"success": False, "message": error_msg}
     
+    @mcp.tool()
+    def remove_component_from_blueprint(
+        ctx: Context,
+        blueprint_name: str,
+        component_name: str,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Remove a component from a Blueprint's component tree.
+
+        The component must be owned by this Blueprint (not inherited from a
+        parent class) and must not be a root component. Child components are
+        promoted to the removed component's parent. Get/set nodes referencing
+        the component are removed from the graphs.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            component_name: Name of the component to remove
+            compile: Whether to compile the Blueprint after removal (default True)
+
+        Returns:
+            Response containing the removed component name and compile status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            params = {
+                "blueprint_name": blueprint_name,
+                "component_name": component_name,
+                "compile": compile
+            }
+
+            unreal = get_unreal_connection()
+            if not unreal:
+                logger.error("Failed to connect to Unreal Engine")
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+
+            logger.info(f"Removing component '{component_name}' from blueprint '{blueprint_name}'")
+            response = unreal.send_command("remove_component_from_blueprint", params)
+
+            if not response:
+                logger.error("No response from Unreal Engine")
+                return {"success": False, "message": "No response from Unreal Engine"}
+
+            logger.info(f"Component remove response: {response}")
+            return response
+
+        except Exception as e:
+            error_msg = f"Error removing component from blueprint: {e}"
+            logger.error(error_msg)
+            return {"success": False, "message": error_msg}
+
+    @mcp.tool()
+    def list_blueprint_components(
+        ctx: Context,
+        blueprint_name: str
+    ) -> Dict[str, Any]:
+        """
+        List all components in a Blueprint's component tree.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+
+        Returns:
+            Response containing an array of components (name, class, is_root, parent)
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            params = {"blueprint_name": blueprint_name}
+
+            unreal = get_unreal_connection()
+            if not unreal:
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+
+            logger.info(f"Listing components of blueprint '{blueprint_name}'")
+            response = unreal.send_command("list_blueprint_components", params)
+            if not response:
+                return {"success": False, "message": "No response from Unreal Engine"}
+            return response
+
+        except Exception as e:
+            error_msg = f"Error listing blueprint components: {e}"
+            logger.error(error_msg)
+            return {"success": False, "message": error_msg}
+
     logger.info("Blueprint tools registered successfully") 

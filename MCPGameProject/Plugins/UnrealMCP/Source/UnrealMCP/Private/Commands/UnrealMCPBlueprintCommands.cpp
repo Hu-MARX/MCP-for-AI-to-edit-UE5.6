@@ -20,6 +20,8 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
+#include "ScopedTransaction.h"
+#include "Components/SceneComponent.h"
 
 FUnrealMCPBlueprintCommands::FUnrealMCPBlueprintCommands()
 {
@@ -62,6 +64,14 @@ TSharedPtr<FJsonObject> FUnrealMCPBlueprintCommands::HandleCommand(const FString
     else if (CommandType == TEXT("set_pawn_properties"))
     {
         return HandleSetPawnProperties(Params);
+    }
+    else if (CommandType == TEXT("remove_component_from_blueprint"))
+    {
+        return HandleRemoveComponentFromBlueprint(Params);
+    }
+    else if (CommandType == TEXT("list_blueprint_components"))
+    {
+        return HandleListBlueprintComponents(Params);
     }
     
     return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Unknown blueprint command: %s"), *CommandType));
@@ -841,12 +851,18 @@ TSharedPtr<FJsonObject> FUnrealMCPBlueprintCommands::HandleCompileBlueprint(cons
         return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Blueprint not found: %s"), *BlueprintName));
     }
 
-    // Compile the blueprint
-    FKismetEditorUtilities::CompileBlueprint(Blueprint);
+    // Compile the blueprint with structured message capture
+    TArray<TSharedPtr<FJsonValue>> Messages;
+    int32 NumErrors = 0;
+    int32 NumWarnings = 0;
+    FUnrealMCPCommonUtils::CompileBlueprintWithResults(Blueprint, Messages, NumErrors, NumWarnings);
 
     TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
     ResultObj->SetStringField(TEXT("name"), BlueprintName);
-    ResultObj->SetBoolField(TEXT("compiled"), true);
+    ResultObj->SetBoolField(TEXT("compiled"), NumErrors == 0);
+    ResultObj->SetNumberField(TEXT("num_errors"), NumErrors);
+    ResultObj->SetNumberField(TEXT("num_warnings"), NumWarnings);
+    ResultObj->SetArrayField(TEXT("messages"), Messages);
     return ResultObj;
 }
 
@@ -1157,4 +1173,158 @@ TSharedPtr<FJsonObject> FUnrealMCPBlueprintCommands::HandleSetPawnProperties(con
     ResponseObj->SetBoolField(TEXT("success"), bAnyPropertiesSet);
     ResponseObj->SetObjectField(TEXT("results"), ResultsObj);
     return ResponseObj;
-} 
+}
+
+TSharedPtr<FJsonObject> FUnrealMCPBlueprintCommands::HandleRemoveComponentFromBlueprint(const TSharedPtr<FJsonObject>& Params)
+{
+    // Get required parameters
+    FString BlueprintName;
+    if (!Params->TryGetStringField(TEXT("blueprint_name"), BlueprintName))
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Missing 'blueprint_name' parameter"));
+    }
+
+    FString ComponentName;
+    if (!Params->TryGetStringField(TEXT("component_name"), ComponentName))
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Missing 'component_name' parameter"));
+    }
+
+    // Find the blueprint
+    UBlueprint* Blueprint = FUnrealMCPCommonUtils::FindBlueprint(BlueprintName);
+    if (!Blueprint)
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Blueprint not found: %s"), *BlueprintName));
+    }
+
+    // Refuse during PIE and close open editors for this asset
+    FString SafetyError;
+    if (!FUnrealMCPCommonUtils::PrepareStructuralEdit(Blueprint, SafetyError))
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(SafetyError);
+    }
+
+    USimpleConstructionScript* SCS = Blueprint->SimpleConstructionScript;
+    if (!SCS)
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Blueprint has no SimpleConstructionScript"));
+    }
+
+    // Find the SCS node by variable name, falling back to component template name
+    USCS_Node* SCSNode = SCS->FindSCSNode(FName(*ComponentName));
+    if (!SCSNode)
+    {
+        for (USCS_Node* Node : SCS->GetAllNodes())
+        {
+            if (Node && Node->ComponentTemplate && Node->ComponentTemplate->GetName() == ComponentName)
+            {
+                SCSNode = Node;
+                break;
+            }
+        }
+    }
+
+    if (!SCSNode)
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Component not found: %s"), *ComponentName));
+    }
+
+    // Only components owned by this blueprint's SCS can be removed (not inherited ones)
+    if (SCSNode->GetSCS() != SCS)
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Component is inherited from a parent class and cannot be removed here: %s"), *ComponentName));
+    }
+
+    // Refuse to remove scene root components (non-scene components like
+    // UActorComponent sit at root level in the SCS and are safe to remove)
+    if (SCS->GetRootNodes().Contains(SCSNode) && Cast<USceneComponent>(SCSNode->ComponentTemplate))
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Refusing to remove root component: %s"), *ComponentName));
+    }
+
+    // Optional compile flag (default true)
+    bool bCompile = true;
+    Params->TryGetBoolField(TEXT("compile"), bCompile);
+
+    const int32 ChildCount = SCSNode->GetChildNodes().Num();
+
+    FScopedTransaction Transaction(NSLOCTEXT("UnrealMCP", "RemoveComponentFromBlueprint", "MCP Remove Component From Blueprint"));
+    Blueprint->Modify();
+    SCS->Modify();
+
+    // Remove get/set graph nodes referencing the component variable, then detach
+    // the node from the SCS (children are promoted to the parent node)
+    FBlueprintEditorUtils::RemoveVariableNodes(Blueprint, SCSNode->GetVariableName());
+    SCS->RemoveNodeAndPromoteChildren(SCSNode);
+    SCSNode->SetOnNameChanged(FSCSNodeNameChanged());
+
+    // Rename the orphaned template so recreating a component with the same name
+    // does not collide with it
+    if (UActorComponent* Template = SCSNode->ComponentTemplate)
+    {
+        Template->Rename(
+            *FString::Printf(TEXT("%s_REMOVED_%s"), *ComponentName, *FGuid::NewGuid().ToString(EGuidFormats::Digits)),
+            GetTransientPackage());
+    }
+
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+
+    if (bCompile)
+    {
+        FKismetEditorUtilities::CompileBlueprint(Blueprint);
+    }
+
+    TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
+    ResultObj->SetStringField(TEXT("component_name"), ComponentName);
+    ResultObj->SetNumberField(TEXT("children_promoted"), ChildCount);
+    ResultObj->SetBoolField(TEXT("compile_error"), Blueprint->Status == BS_Error);
+    return ResultObj;
+}
+
+TSharedPtr<FJsonObject> FUnrealMCPBlueprintCommands::HandleListBlueprintComponents(const TSharedPtr<FJsonObject>& Params)
+{
+    FString BlueprintName;
+    if (!Params->TryGetStringField(TEXT("blueprint_name"), BlueprintName))
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(TEXT("Missing 'blueprint_name' parameter"));
+    }
+
+    UBlueprint* Blueprint = FUnrealMCPCommonUtils::FindBlueprint(BlueprintName);
+    if (!Blueprint)
+    {
+        return FUnrealMCPCommonUtils::CreateErrorResponse(FString::Printf(TEXT("Blueprint not found: %s"), *BlueprintName));
+    }
+
+    TArray<TSharedPtr<FJsonValue>> ComponentArray;
+    if (USimpleConstructionScript* SCS = Blueprint->SimpleConstructionScript)
+    {
+        const TArray<USCS_Node*>& RootNodes = SCS->GetRootNodes();
+        for (USCS_Node* Node : SCS->GetAllNodes())
+        {
+            if (!Node || !Node->ComponentTemplate)
+            {
+                continue;
+            }
+            TSharedPtr<FJsonObject> CompObj = MakeShared<FJsonObject>();
+            CompObj->SetStringField(TEXT("name"), Node->GetVariableName().ToString());
+            CompObj->SetStringField(TEXT("class"), Node->ComponentTemplate->GetClass()->GetName());
+            CompObj->SetBoolField(TEXT("is_root"), RootNodes.Contains(Node));
+            // 5.6 的 USCS_Node 没有父指针，反查 ChildNodes
+            FString ParentName;
+            for (USCS_Node* Candidate : SCS->GetAllNodes())
+            {
+                if (Candidate && Candidate->GetChildNodes().Contains(Node))
+                {
+                    ParentName = Candidate->GetVariableName().ToString();
+                    break;
+                }
+            }
+            CompObj->SetStringField(TEXT("parent"), ParentName);
+            ComponentArray.Add(MakeShared<FJsonValueObject>(CompObj));
+        }
+    }
+
+    TSharedPtr<FJsonObject> ResultObj = MakeShared<FJsonObject>();
+    ResultObj->SetArrayField(TEXT("components"), ComponentArray);
+    return ResultObj;
+}

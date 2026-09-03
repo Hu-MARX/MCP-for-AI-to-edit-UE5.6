@@ -1,4 +1,7 @@
 #include "Commands/UnrealMCPCommonUtils.h"
+#include "Kismet2/KismetEditorUtilities.h"
+#include "Kismet2/CompilerResultsLog.h"
+#include "Logging/TokenizedMessage.h"
 #include "GameFramework/Actor.h"
 #include "Engine/Blueprint.h"
 #include "EdGraph/EdGraph.h"
@@ -20,6 +23,7 @@
 #include "Engine/Selection.h"
 #include "EditorAssetLibrary.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Misc/PackageName.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "BlueprintNodeSpawner.h"
 #include "BlueprintActionDatabase.h"
@@ -153,8 +157,75 @@ UBlueprint* FUnrealMCPCommonUtils::FindBlueprint(const FString& BlueprintName)
 
 UBlueprint* FUnrealMCPCommonUtils::FindBlueprintByName(const FString& BlueprintName)
 {
-    FString AssetPath = TEXT("/Game/Blueprints/") + BlueprintName;
-    return LoadObject<UBlueprint>(nullptr, *AssetPath);
+    FString Candidate = BlueprintName;
+    Candidate.TrimStartAndEndInline();
+    if (Candidate.IsEmpty())
+    {
+        return nullptr;
+    }
+
+    // Split optional object suffix "PackagePath.ObjectName"
+    FString PackagePath = Candidate;
+    FString ObjectName;
+    if (Candidate.Contains(TEXT(".")))
+    {
+        Candidate.Split(TEXT("."), &PackagePath, &ObjectName);
+    }
+
+    if (PackagePath.StartsWith(TEXT("/")))
+    {
+        // Full package path supplied. Validate BEFORE loading: an invalid path
+        // (e.g. containing double slashes) makes CreatePackage raise a fatal
+        // error and crashes the whole editor.
+        if (!FPackageName::IsValidLongPackageName(PackagePath))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("UnrealMCP: FindBlueprintByName rejected invalid package path: %s"), *PackagePath);
+            return nullptr;
+        }
+        if (ObjectName.IsEmpty())
+        {
+            ObjectName = FPackageName::GetShortName(PackagePath);
+        }
+        return LoadObject<UBlueprint>(nullptr, *(PackagePath + TEXT(".") + ObjectName));
+    }
+
+    // Plain asset name: search the Asset Registry under /Game (any folder)
+    IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    FARFilter Filter;
+    Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
+    Filter.bRecursiveClasses = true; // also matches UWidgetBlueprint and other subclasses
+    Filter.PackagePaths.Add(TEXT("/Game"));
+    Filter.bRecursivePaths = true;
+
+    TArray<FAssetData> Assets;
+    AssetRegistry.GetAssets(Filter, Assets);
+
+    const FAssetData* Found = nullptr;
+    for (const FAssetData& Asset : Assets)
+    {
+        if (Asset.AssetName.ToString().Equals(PackagePath, ESearchCase::CaseSensitive))
+        {
+            Found = &Asset;
+            break;
+        }
+    }
+    if (!Found)
+    {
+        for (const FAssetData& Asset : Assets)
+        {
+            if (Asset.AssetName.ToString().Equals(PackagePath, ESearchCase::IgnoreCase))
+            {
+                Found = &Asset;
+                break;
+            }
+        }
+    }
+    if (!Found)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("UnrealMCP: Blueprint asset not found under /Game: %s"), *PackagePath);
+        return nullptr;
+    }
+    return LoadObject<UBlueprint>(nullptr, *Found->GetObjectPathString());
 }
 
 UEdGraph* FUnrealMCPCommonUtils::FindOrCreateEventGraph(UBlueprint* Blueprint)
@@ -707,3 +778,48 @@ bool FUnrealMCPCommonUtils::SetObjectProperty(UObject* Object, const FString& Pr
                                     *Property->GetClass()->GetName(), *PropertyName);
     return false;
 } 
+#include "Editor.h"
+#include "Subsystems/AssetEditorSubsystem.h"
+
+bool FUnrealMCPCommonUtils::PrepareStructuralEdit(UBlueprint* Blueprint, FString& OutError)
+{
+    if (GEditor && GEditor->PlayWorld)
+    {
+        OutError = TEXT("Refusing structural edit while PIE is active");
+        return false;
+    }
+    if (GEditor && Blueprint)
+    {
+        // Open blueprint/UMG editors keep references to nodes, SCS entries and
+        // widgets we are about to delete; close them first.
+        if (UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>())
+        {
+            AssetEditorSubsystem->CloseAllEditorsForAsset(Blueprint);
+        }
+    }
+    return true;
+}
+
+void FUnrealMCPCommonUtils::CompileBlueprintWithResults(UBlueprint* Blueprint, TArray<TSharedPtr<FJsonValue>>& OutMessages, int32& OutNumErrors, int32& OutNumWarnings)
+{
+    OutMessages.Reset();
+    OutNumErrors = 0;
+    OutNumWarnings = 0;
+    if (!Blueprint)
+    {
+        return;
+    }
+
+    FCompilerResultsLog Results;
+    FKismetEditorUtilities::CompileBlueprint(Blueprint, EBlueprintCompileOptions::None, &Results);
+    OutNumErrors = Results.NumErrors;
+    OutNumWarnings = Results.NumWarnings;
+
+    for (const TSharedRef<FTokenizedMessage>& Message : Results.Messages)
+    {
+        TSharedPtr<FJsonObject> MsgObj = MakeShared<FJsonObject>();
+        MsgObj->SetStringField(TEXT("severity"), FTokenizedMessage::GetSeverityText(Message->GetSeverity()).ToString());
+        MsgObj->SetStringField(TEXT("text"), Message->ToText().ToString());
+        OutMessages.Add(MakeShared<FJsonValueObject>(MsgObj));
+    }
+}

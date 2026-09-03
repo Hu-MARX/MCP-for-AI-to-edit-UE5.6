@@ -427,4 +427,267 @@ def register_blueprint_node_tools(mcp: FastMCP):
             logger.error(error_msg)
             return {"success": False, "message": error_msg}
     
+    @mcp.tool()
+    def delete_blueprint_node(
+        ctx: Context,
+        blueprint_name: str,
+        node_id: str,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Delete a node from any graph of a Blueprint (event graph, function, macro).
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            node_id: GUID of the node to delete (from get_blueprint_graph / find_blueprint_nodes)
+            compile: Whether to compile the Blueprint after deletion (default True)
+
+        Returns:
+            Response containing the deleted node id/title and compile status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            params = {
+                "blueprint_name": blueprint_name,
+                "node_id": node_id,
+                "compile": compile
+            }
+
+            unreal = get_unreal_connection()
+            if not unreal:
+                logger.error("Failed to connect to Unreal Engine")
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+
+            logger.info(f"Deleting node '{node_id}' from blueprint '{blueprint_name}'")
+            response = unreal.send_command("delete_blueprint_node", params)
+
+            if not response:
+                logger.error("No response from Unreal Engine")
+                return {"success": False, "message": "No response from Unreal Engine"}
+
+            logger.info(f"Node delete response: {response}")
+            return response
+
+        except Exception as e:
+            error_msg = f"Error deleting blueprint node: {e}"
+            logger.error(error_msg)
+            return {"success": False, "message": error_msg}
+
+    @mcp.tool()
+    def remove_blueprint_variable(
+        ctx: Context,
+        blueprint_name: str,
+        variable_name: str,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Remove a member variable from a Blueprint. Get/set nodes referencing
+        the variable are removed as well.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            variable_name: Name of the variable to remove
+            compile: Whether to compile the Blueprint after removal (default True)
+
+        Returns:
+            Response containing the removed variable name and compile status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            params = {
+                "blueprint_name": blueprint_name,
+                "variable_name": variable_name,
+                "compile": compile
+            }
+
+            unreal = get_unreal_connection()
+            if not unreal:
+                logger.error("Failed to connect to Unreal Engine")
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+
+            logger.info(f"Removing variable '{variable_name}' from blueprint '{blueprint_name}'")
+            response = unreal.send_command("remove_blueprint_variable", params)
+
+            if not response:
+                logger.error("No response from Unreal Engine")
+                return {"success": False, "message": "No response from Unreal Engine"}
+
+            logger.info(f"Variable remove response: {response}")
+            return response
+
+        except Exception as e:
+            error_msg = f"Error removing blueprint variable: {e}"
+            logger.error(error_msg)
+            return {"success": False, "message": error_msg}
+
+
+    @mcp.tool()
+    def set_blueprint_node_position(
+        ctx: Context,
+        blueprint_name: str,
+        node_id: str,
+        node_position: List[float]
+    ) -> Dict[str, Any]:
+        """
+        Move an existing node in a Blueprint graph.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            node_id: GUID of the node (from get_blueprint_graph / find_blueprint_nodes)
+            node_position: New [X, Y] graph position
+
+        Returns:
+            Response with success status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            unreal = get_unreal_connection()
+            if not unreal:
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+            response = unreal.send_command("set_blueprint_node_position", {
+                "blueprint_name": blueprint_name,
+                "node_id": node_id,
+                "node_position": [float(node_position[0]), float(node_position[1])]
+            })
+            return response or {}
+        except Exception as e:
+            logger.error(f"Error setting node position: {e}")
+            return {"success": False, "message": str(e)}
+
+    @mcp.tool()
+    def set_blueprint_pin_default_value(
+        ctx: Context,
+        blueprint_name: str,
+        node_id: str,
+        pin_name: str,
+        value,
+        pin_direction: str = "input",
+        break_existing_links: bool = False,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Set the literal default value of a pin on a Blueprint node (bool/int/float/string/
+        byte-enum/struct such as Vector or Rotator).
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            node_id: GUID of the node
+            pin_name: Pin name (e.g. "Value", "NewViewTarget")
+            value: The literal value (JSON type is converted per pin type)
+            pin_direction: "input" or "output"
+            break_existing_links: If true, existing links on the pin are broken first
+            compile: Whether to compile the Blueprint after the change
+
+        Returns:
+            Response with success status and compile_error if compilation failed
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            unreal = get_unreal_connection()
+            if not unreal:
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+            response = unreal.send_command("set_blueprint_pin_default_value", {
+                "blueprint_name": blueprint_name,
+                "node_id": node_id,
+                "pin_name": pin_name,
+                "value": value,
+                "pin_direction": pin_direction,
+                "break_existing_links": break_existing_links,
+                "compile": compile
+            })
+            return response or {}
+        except Exception as e:
+            logger.error(f"Error setting pin default value: {e}")
+            return {"success": False, "message": str(e)}
+
+    @mcp.tool()
+    def disconnect_blueprint_nodes(
+        ctx: Context,
+        blueprint_name: str,
+        source_node_id: str,
+        source_pin: str,
+        target_node_id: str = None,
+        target_pin: str = None,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Disconnect a wire in a Blueprint graph. Provide target_node_id/target_pin to break one
+        specific link; omit them to break ALL links on the source pin.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            source_node_id: GUID of the source node
+            source_pin: Name of the output pin on the source node
+            target_node_id: Optional GUID of the target node
+            target_pin: Optional name of the input pin on the target node
+            compile: Whether to compile the Blueprint after the change
+
+        Returns:
+            Response with the number of broken links
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            unreal = get_unreal_connection()
+            if not unreal:
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+            params = {
+                "blueprint_name": blueprint_name,
+                "source_node_id": source_node_id,
+                "source_pin": source_pin,
+                "compile": compile
+            }
+            if target_node_id is not None:
+                params["target_node_id"] = target_node_id
+            if target_pin is not None:
+                params["target_pin"] = target_pin
+            response = unreal.send_command("disconnect_blueprint_nodes", params)
+            return response or {}
+        except Exception as e:
+            logger.error(f"Error disconnecting nodes: {e}")
+            return {"success": False, "message": str(e)}
+
+    @mcp.tool()
+    def rename_blueprint_variable(
+        ctx: Context,
+        blueprint_name: str,
+        old_name: str,
+        new_name: str,
+        compile: bool = True
+    ) -> Dict[str, Any]:
+        """
+        Rename a member variable of a Blueprint. References inside this Blueprint are updated;
+        references from other Blueprints are NOT.
+
+        Args:
+            blueprint_name: Name or full path of the target Blueprint
+            old_name: Current variable name
+            new_name: New variable name
+            compile: Whether to compile the Blueprint after the rename
+
+        Returns:
+            Response with success status
+        """
+        from unreal_mcp_server import get_unreal_connection
+
+        try:
+            unreal = get_unreal_connection()
+            if not unreal:
+                return {"success": False, "message": "Failed to connect to Unreal Engine"}
+            response = unreal.send_command("rename_blueprint_variable", {
+                "blueprint_name": blueprint_name,
+                "old_name": old_name,
+                "new_name": new_name,
+                "compile": compile
+            })
+            return response or {}
+        except Exception as e:
+            logger.error(f"Error renaming variable: {e}")
+            return {"success": False, "message": str(e)}
+
+
     logger.info("Blueprint node tools registered successfully")

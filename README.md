@@ -4,13 +4,15 @@
 <span style="color: #555555">unreal-mcp</span>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.5%2B-orange)](https://www.unrealengine.com)
+[![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.6-orange)](https://www.unrealengine.com)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-yellow)](https://www.python.org)
 [![Status](https://img.shields.io/badge/Status-Experimental-red)](https://github.com/chongdashu/unreal-mcp)
 
 </div>
 
-This project enables AI assistant clients like Cursor, Windsurf and Claude Desktop to control Unreal Engine through natural language using the Model Context Protocol (MCP).
+This project enables AI assistant clients like Cursor, Windsurf, Claude Desktop and Kimi Code to control Unreal Engine through natural language using the Model Context Protocol (MCP).
+
+> Fork of [chongdashu/unreal-mcp](https://github.com/chongdashu/unreal-mcp), adapted for **Unreal Engine 5.6** and heavily extended for agentic development: automated verification loops (PIE / screenshots / logs), fine-grained Blueprint editing, structured compile errors, and asset operations.
 
 ## ⚠️ Experimental Status
 
@@ -27,12 +29,16 @@ The Unreal MCP integration provides comprehensive tools for controlling Unreal E
 
 | Category | Capabilities |
 |----------|-------------|
-| **Actor Management** | • Create and delete actors (cubes, spheres, lights, cameras, etc.)<br>• Set actor transforms (position, rotation, scale)<br>• Query actor properties and find actors by name<br>• List all actors in the current level |
-| **Blueprint Development** | • Create new Blueprint classes with custom components<br>• Add and configure components (mesh, camera, light, etc.)<br>• Set component properties and physics settings<br>• Compile Blueprints and spawn Blueprint actors<br>• Create input mappings for player controls |
-| **Blueprint Node Graph** | • Add event nodes (BeginPlay, Tick, etc.)<br>• Create function call nodes and connect them<br>• Add variables with custom types and default values<br>• Create component and self references<br>• Find and manage nodes in the graph |
-| **Editor Control** | • Focus viewport on specific actors or locations<br>• Control viewport camera orientation and distance |
+| **Actor Management** | • Create and delete actors (cubes, spheres, lights, cameras, etc.)<br>• Set actor transforms (position, rotation, scale)<br>• Query actor properties and find actors by name<br>• List all actors in the current level<br>• Component-level diagnostics: bounds, mesh path, visibility (pivot/rendering issue triage)<br>• Fix mesh pivot offsets via component-relative transforms |
+| **Verification Loop** | • Run console commands in editor or PIE world<br>• Start/stop Play-In-Editor, simulate key input into the PIE viewport<br>• Screenshots from any viewpoint: actor transform, explicit location/rotation, or current view — waits for the file to land on disk<br>• Call Blueprint/C++ functions on live actors and read back return values<br>• Read back the editor Output Log (in-memory ring buffer, category/severity filters)<br>• Editor undo/redo for safe experimentation |
+| **Blueprint Development** | • Create new Blueprint classes with custom components<br>• Add and configure components (mesh, camera, light, etc.)<br>• Set component properties and physics settings<br>• Compile Blueprints with **structured compiler feedback** (num_errors / num_warnings / messages[] with severity + text)<br>• Spawn Blueprint actors, create input mappings |
+| **Blueprint Node Graph** | • Add event nodes (BeginPlay, Tick, etc.), input action nodes, function call nodes<br>• Connect nodes, **disconnect specific wires or all links on a pin**<br>• **Set literal default values on pins** (bool/int/float/string/enum/struct)<br>• **Move/reposition existing nodes**<br>• Add, rename and remove variables; delete nodes by GUID<br>• Read graphs back: summary / standard / full detail (nodes, edges, every pin with types and defaults) |
+| **Asset Operations** | • Query the Asset Registry (path / class / name filters)<br>• Duplicate, rename/move, and force-delete content assets<br>• Path normalization: `/Game/Foo/Bar` and `/Game/Foo/Bar.Bar` both accepted<br>• Resize TextureRenderTarget2D assets, save all dirty packages |
+| **UMG / Widgets** | • Create Widget Blueprints, add Text Blocks and Buttons<br>• Bind widget events (OnClicked, ...) and property bindings<br>• Inspect the full widget tree, remove widget subtrees |
+| **Cesium for Unreal** | • Georeferences, 3D Tilesets (ion or URL), SunSky, raster overlays<br>• Globe anchors, LLH/ECEF/Unreal coordinate transforms<br>• Requires the Cesium for Unreal plugin |
+| **Editor Control** | • Focus viewport on specific actors or locations<br>• Control viewport camera orientation and distance<br>• Editor status: PID, project, PIE state, current level, pending screenshots |
 
-All these capabilities are accessible through natural language commands via AI assistants, making it easy to automate and control Unreal Engine workflows.
+All these capabilities are accessible through natural language commands via AI assistants, making it easy to automate and control Unreal Engine workflows — including closed-loop "edit → compile → run PIE → screenshot/log verification → undo" agent workflows.
 
 ## 🧩 Components
 
@@ -40,10 +46,12 @@ All these capabilities are accessible through natural language commands via AI a
 - Based off the Blank Project, but with the UnrealMCP plugin added.
 
 ### Plugin (UnrealMCP) `MCPGameProject/Plugins/UnrealMCP`
-- Native TCP server for MCP communication
+- Native TCP server for MCP communication (port 55557)
 - Integrates with Unreal Editor subsystems
 - Implements actor manipulation tools
 - Handles command execution and response handling
+- In-memory output-log capture (FOutputDevice ring buffer)
+- Structured Blueprint compiler results capture (FCompilerResultsLog)
 
 ### Python MCP Server `Python/unreal_mcp_server.py`
 - Implemented in `unreal_mcp_server.py`
@@ -53,6 +61,10 @@ All these capabilities are accessible through natural language commands via AI a
 - Loads and registers tool modules from the `tools` directory
 - Uses the FastMCP library to implement the Model Context Protocol
 
+### Automation Scripts `Scripts/`
+- `build_and_restart_editor.ps1` - Save dirty packages, close the editor gracefully, rebuild the plugin via `Build.bat`, relaunch the editor and poll the TCP bridge until it answers — the reliable loop for C++ plugin changes
+- `smoke_test.py` - Regression suite that exercises the full command surface against a running editor (ping, status, actors, console, components, screenshots, output log, assets, structured compile, undo/redo) and reports pass/fail
+
 ## 📂 Directory Structure
 
 - **MCPGameProject/** - Example Unreal project
@@ -61,8 +73,10 @@ All these capabilities are accessible through natural language commands via AI a
     - **UnrealMCP.uplugin** - Plugin definition
 
 - **Python/** - Python server and tools
-  - **tools/** - Tool modules for actor, editor, and blueprint operations
+  - **tools/** - Tool modules for actor, editor, blueprint, UMG and Cesium operations
   - **scripts/** - Example scripts and demos
+
+- **Scripts/** - Build/restart automation and smoke regression tests
 
 - **Docs/** - Comprehensive documentation
   - See [Docs/README.md](Docs/README.md) for documentation index
@@ -70,13 +84,13 @@ All these capabilities are accessible through natural language commands via AI a
 ## 🚀 Quick Start Guide
 
 ### Prerequisites
-- Unreal Engine 5.5+
+- Unreal Engine 5.6
 - Python 3.12+
-- MCP Client (e.g., Claude Desktop, Cursor, Windsurf)
+- MCP Client (e.g., Claude Desktop, Cursor, Windsurf, Kimi Code)
 
 ### Sample project
 
-For getting started quickly, feel free to use the starter project in `MCPGameProject`. This is a UE 5.5 Blank Starter Project with the `UnrealMCP.uplugin` already configured. 
+For getting started quickly, feel free to use the starter project in `MCPGameProject`. This is a UE 5.6 Blank Starter Project with the `UnrealMCP.uplugin` already configured. 
 
 1. **Prepare the project**
    - Right-click your .uproject file
@@ -146,10 +160,19 @@ Depending on which MCP client you're using, the configuration file location will
 Each client uses the same JSON format as shown in the example above. 
 Simply place the configuration in the appropriate location for your MCP client.
 
+## ✅ Verifying your setup
+
+With the editor running and the plugin enabled:
+
+```bash
+python Scripts/smoke_test.py
+```
+
+All checks should print `[PASS]`. Note: screenshot checks require the editor window to be restored (not minimized).
 
 ## License
 MIT
 
 ## Questions
 
-For questions, you can reach me on X/Twitter: [@chongdashu](https://www.x.com/chongdashu)
+For questions about the upstream project, reach out on X/Twitter: [@chongdashu](https://www.x.com/chongdashu)
