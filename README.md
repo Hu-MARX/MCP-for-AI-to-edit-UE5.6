@@ -3,7 +3,7 @@
 # Model Context Protocol for Unreal Engine
 <span style="color: #555555">unreal-mcp</span>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE) [![Upstream: MIT](https://img.shields.io/badge/Upstream-MIT-blue.svg)](LICENSE.upstream)
 [![Unreal Engine](https://img.shields.io/badge/Unreal%20Engine-5.6-orange)](https://www.unrealengine.com)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-yellow)](https://www.python.org)
 [![Status](https://img.shields.io/badge/Status-Experimental-red)](https://github.com/chongdashu/unreal-mcp)
@@ -171,7 +171,10 @@ python Scripts/smoke_test.py
 All checks should print `[PASS]`. Note: screenshot checks require the editor window to be restored (not minimized).
 
 ## License
-MIT
+
+Hu-MARX’s original contributions to this fork are covered by the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) to the extent Hu-MARX holds the necessary rights. Section 2 excludes Anthropic and the other parties defined there.
+
+The [upstream Unreal MCP code](https://github.com/chongdashu/unreal-mcp/tree/4e5f00da50733190481311e254d16d137a84ef33) remains under the [MIT License](LICENSE.upstream). The exclusion does not apply to upstream material. Other third-party components retain their original terms.
 
 ## Questions
 
